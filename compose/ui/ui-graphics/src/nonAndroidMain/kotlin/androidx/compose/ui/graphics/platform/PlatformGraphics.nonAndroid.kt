@@ -84,6 +84,19 @@ interface PlatformGraphics {
     /** Decodes an encoded image (e.g. PNG/JPEG) from [bytes] into an [ImageBitmap]. */
     fun decodeImageBitmap(bytes: ByteArray): ImageBitmap
 
+    /**
+     * Returns a copy of [image] pixels in [targetConfig] when the backend can provide a direct
+     * byte representation. Backends may return `null` when the requested format is unsupported.
+     */
+    fun readImageBytes(
+        image: ImageBitmap,
+        targetConfig: ImageBitmapConfig,
+        startX: Int = 0,
+        startY: Int = 0,
+        width: Int = image.width,
+        height: Int = image.height,
+    ): ByteArray? = null
+
     /** Creates a linear-gradient [Shader] running from [from] to [to]. */
     fun createLinearGradientShader(
         from: Offset,

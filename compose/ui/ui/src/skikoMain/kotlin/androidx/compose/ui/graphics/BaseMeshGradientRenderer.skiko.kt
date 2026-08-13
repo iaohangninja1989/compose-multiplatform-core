@@ -19,6 +19,7 @@ package androidx.compose.ui.graphics
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.recording.NativeGraphicsRecording
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.ceil
 import kotlin.math.sqrt
@@ -687,10 +688,16 @@ internal abstract class BaseMeshGradientRenderer : MeshGradientRenderer {
             maxH = maxOf(maxH, patchHeight)
         }
 
+        val targetPxPerSegment =
+            if (NativeGraphicsRecording.enabled) {
+                NativeGraphicsRecording.meshTargetPxPerSegment ?: TargetPxPerSegment
+            } else {
+                TargetPxPerSegment
+            }
         val subdivisionsU =
-            ceil(maxW / TargetPxPerSegment).toInt().coerceIn(MinSubdivision, MaxSubdivision)
+            ceil(maxW / targetPxPerSegment).toInt().coerceIn(MinSubdivision, MaxSubdivision)
         val subdivisionsV =
-            ceil(maxH / TargetPxPerSegment).toInt().coerceIn(MinSubdivision, MaxSubdivision)
+            ceil(maxH / targetPxPerSegment).toInt().coerceIn(MinSubdivision, MaxSubdivision)
         return IntSize(subdivisionsU, subdivisionsV)
     }
 

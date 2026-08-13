@@ -23,6 +23,7 @@ import androidx.compose.runtime.State
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.recording.DrawRecordingCanvas
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -172,8 +173,19 @@ internal class UIKitComposeSceneLayer(
 
     fun draw(canvas: Canvas) {
         if (scrimColor != null) {
-            val density = layersViewController.metalView.view.density
-            val rect = layersViewController.metalView.view.bounds.toDpRect().toRect(density)
+            val density = layersViewController.view.density
+            val rect = layersViewController.view.bounds.toDpRect().toRect(density)
+
+            canvas.drawRect(rect, scrimPaint)
+        }
+
+        mediator.draw(canvas)
+    }
+
+    fun draw(canvas: DrawRecordingCanvas) {
+        if (scrimColor != null) {
+            val density = layersViewController.view.density
+            val rect = layersViewController.view.bounds.toDpRect().toRect(density)
 
             canvas.drawRect(rect, scrimPaint)
         }

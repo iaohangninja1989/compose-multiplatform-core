@@ -22,6 +22,7 @@ import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.DrawStyle
@@ -97,6 +98,18 @@ private fun FontHinting.toSkFontHinting(): SkFontHinting = when (this) {
 
 private val DefaultFontSize = 16.sp
 
+internal data class ParagraphTextRun(
+    val start: Int,
+    val end: Int,
+    val paint: Paint,
+    val color: Color,
+    val fontSize: Float,
+    val fontFamilyName: String?,
+    val fontWeight: Int,
+    val fontStyle: Int,
+    val letterSpacing: Float,
+)
+
 // Computed ComputedStyles always have font/letter size in pixels for particular `density`.
 // It's important because density could be changed in runtime, and it should force
 // SkTextStyle to be recalculated. Or we can have different densities in different windows.
@@ -158,6 +171,14 @@ private sealed interface ComputedStyle {
             _foregroundPaint.setDrawStyle(drawStyle)
             _foregroundPaint.blendMode = blendMode
             return paint
+        }
+
+        fun getComposeForegroundPaint(): ParagraphTextPaint {
+            _foregroundPaint.color = textForegroundStyle.color
+            _foregroundPaint.setBrush(textForegroundStyle.brush, brushSize, textForegroundStyle.alpha)
+            _foregroundPaint.setDrawStyle(drawStyle)
+            _foregroundPaint.blendMode = blendMode
+            return _foregroundPaint
         }
 
         fun toSkTextStyle(fontFamilyResolver: FontFamily.Resolver): SkTextStyle {
@@ -406,6 +427,62 @@ internal class ParagraphBuilder(
         prepareDefaultStyle()
         val foregroundPaint = defaultStyle.getForegroundPaint()
         paragraph.updateForegroundPaint(0, text.length, foregroundPaint)
+    }
+
+    fun getDefaultForegroundPaint(): ParagraphTextPaint {
+        prepareDefaultStyle()
+        return defaultStyle.getComposeForegroundPaint()
+    }
+
+    fun getTextRuns(): List<ParagraphTextRun> {
+        prepareDefaultStyle()
+        val operations = makeOps(annotations, placeholders)
+        val runs = mutableListOf<ParagraphTextRun>()
+        var pos = 0
+        var currentStyle = defaultStyle
+        var addText = true
+        operations.fastForEach { op ->
+            if (addText && pos < op.position) {
+                runs.add(currentStyle.toTextRun(pos, op.position))
+            }
+            when (op) {
+                is Op.StyleAdd -> {
+                    currentStyle = (op.style as ComputedStyle.Mutable).toImmutable()
+                    op.style = currentStyle
+                }
+                is Op.PutPlaceholder -> addText = false
+                is Op.EndPlaceholder -> addText = true
+            }
+            pos = op.position
+        }
+        if (addText && pos < text.length) {
+            runs.add(currentStyle.toTextRun(pos, text.length))
+        }
+        return runs
+    }
+
+    private fun ComputedStyle.Immutable.toTextRun(start: Int, end: Int): ParagraphTextRun {
+        val foregroundPaint = getComposeForegroundPaint()
+        val color = textForegroundStyle.color.takeIf { it.isSpecified } ?: foregroundPaint.color
+        val resolvedFontFamily = fontFamily ?: textStyle.fontFamily
+        return ParagraphTextRun(
+            start = start,
+            end = end,
+            paint = foregroundPaint,
+            color = color,
+            fontSize = fontSize,
+            fontFamilyName = resolvedFontFamily?.let {
+                fontFamilyResolver.resolve(
+                    it,
+                    fontWeight ?: FontWeight.Normal,
+                    fontStyle ?: FontStyle.Normal,
+                    fontSynthesis ?: FontSynthesis.None
+                ).value as FontLoadResult
+            }?.aliases?.firstOrNull(),
+            fontWeight = fontWeight?.weight ?: FontWeight.Normal.weight,
+            fontStyle = fontStyle?.value ?: FontStyle.Normal.value,
+            letterSpacing = letterSpacing ?: 0f,
+        )
     }
 
     /**
@@ -671,6 +748,19 @@ internal class ParagraphBuilder(
         val loadResult = textStyle.resolveFontFamily(fontFamilyResolver)
         SkFont(loadResult?.typeface, defaultStyle.fontSize)
     }
+
+    internal val defaultFontFamilyName by lazy {
+        textStyle.resolveFontFamily(fontFamilyResolver)?.aliases?.firstOrNull()
+    }
+
+    internal val defaultFontWeight: Int
+        get() = defaultStyle.fontWeight?.weight ?: FontWeight.Normal.weight
+
+    internal val defaultFontStyle: Int
+        get() = defaultStyle.fontStyle?.value ?: FontStyle.Normal.value
+
+    internal val defaultLetterSpacing: Float
+        get() = defaultStyle.letterSpacing ?: 0f
 
     // workaround for https://bugs.chromium.org/p/skia/issues/detail?id=11321 :(
     internal fun emptyLineMetrics(paragraph: SkParagraph): Array<LineMetrics> {

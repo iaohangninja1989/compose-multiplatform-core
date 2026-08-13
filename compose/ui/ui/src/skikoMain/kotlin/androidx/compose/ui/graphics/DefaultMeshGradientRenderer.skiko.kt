@@ -16,8 +16,6 @@
 
 package androidx.compose.ui.graphics
 
-import androidx.compose.ui.geometry.Offset
-
 // TODO: Move to commonMain, it doesn't use skiko APIs.
 //  Android is different only because it avoids extra allocations by calling Android APIs directly.
 internal class DefaultMeshGradientRenderer : BaseMeshGradientRenderer() {
@@ -30,19 +28,15 @@ internal class DefaultMeshGradientRenderer : BaseMeshGradientRenderer() {
         indices: ShortArray,
         vertexCount: Int,
     ) {
-        val vertexPositions = List(vertexCount) { i ->
-            Offset(surfacePositions[i * 2], surfacePositions[i * 2 + 1])
-        }
-        val vertexColors = List(vertexCount) { i -> Color(surfaceColors[i]) }
-        val vertexIndices = List(indices.size) { i -> indices[i].toInt() }
-
         canvas.drawVertices(
             vertices = Vertices(
                 vertexMode = VertexMode.Triangles,
-                positions = vertexPositions,
-                textureCoordinates = vertexPositions,
-                colors = vertexColors,
-                indices = vertexIndices,
+                positions = surfacePositions,
+                textureCoordinates = surfacePositions,
+                colors = surfaceColors,
+                indices = indices,
+                vertexCount = vertexCount,
+                indexCount = indices.size,
             ),
             blendMode = BlendMode.Dst,
             paint = paint,

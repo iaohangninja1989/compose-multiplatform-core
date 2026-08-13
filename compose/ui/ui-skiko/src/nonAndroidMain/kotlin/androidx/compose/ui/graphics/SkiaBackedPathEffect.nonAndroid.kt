@@ -15,15 +15,23 @@
  */
 
 @file:JvmName("SkiaBackedPathEffect_skikoKt")
+@file:OptIn(InternalComposeUiApi::class)
 
 package androidx.compose.ui.graphics
 
+import androidx.compose.ui.InternalComposeUiApi
 import kotlin.jvm.JvmName
 import org.jetbrains.skia.PathEffect as SkPathEffect
 
-internal class SkiaBackedPathEffect(
+internal open class SkiaBackedPathEffect(
     internal val internalSkiaPathEffect: SkPathEffect,
 ) : PathEffect
+
+internal class SkiaBackedDashPathEffect(
+    internalSkiaPathEffect: SkPathEffect,
+    override val intervals: FloatArray,
+    override val phase: Float,
+) : SkiaBackedPathEffect(internalSkiaPathEffect), DashPathEffect
 
 /**
  * Convert the [org.jetbrains.skia.PathEffect] instance into a Compose-compatible PathEffect

@@ -24,6 +24,11 @@ import androidx.compose.ui.graphics.platform.PlatformBlurFilter
 import androidx.compose.ui.graphics.platform.PlatformColorFilter
 import androidx.compose.ui.graphics.platform.PlatformGraphics
 import androidx.compose.ui.graphics.platform.PlatformRenderEffect
+import androidx.compose.ui.graphics.recording.RecordedCompositeShader
+import androidx.compose.ui.graphics.recording.RecordedImageShader
+import androidx.compose.ui.graphics.recording.RecordedLinearGradientShader
+import androidx.compose.ui.graphics.recording.RecordedRadialGradientShader
+import androidx.compose.ui.graphics.recording.RecordedSweepGradientShader
 import androidx.compose.ui.graphics.shadow.SkikoBlurFilter
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas as SkCanvas
@@ -97,6 +102,33 @@ internal object SkikoGraphics : PlatformGraphics {
     override fun decodeImageBitmap(bytes: ByteArray): ImageBitmap =
         Image.makeFromEncoded(bytes).toComposeImageBitmap()
 
+    override fun readImageBytes(
+        image: ImageBitmap,
+        targetConfig: ImageBitmapConfig,
+        startX: Int,
+        startY: Int,
+        width: Int,
+        height: Int,
+    ): ByteArray? {
+        if (targetConfig != ImageBitmapConfig.Alpha8) {
+            return null
+        }
+        require(startX >= 0 && startY >= 0)
+        require(width > 0 && startX + width <= image.width)
+        require(height > 0 && startY + height <= image.height)
+        val skiaBitmap = image.asSkiaBitmap()
+        val imageInfo = ImageInfo(
+            ColorInfo(
+                ColorType.ALPHA_8,
+                ColorAlphaType.UNPREMUL,
+                null,
+            ),
+            width,
+            height,
+        )
+        return skiaBitmap.readPixels(imageInfo, width, startX, startY)
+    }
+
     override fun createLinearGradientShader(
         from: Offset,
         to: Offset,
@@ -114,7 +146,15 @@ internal object SkikoGraphics : PlatformGraphics {
                 colorStops = colorStops,
                 tileMode = tileMode,
             ),
-        ).asComposeShader()
+        ).asComposeShader(
+            RecordedLinearGradientShader(
+                from = from,
+                to = to,
+                colors = colors.toList(),
+                colorStops = colorStops?.toList(),
+                tileMode = tileMode,
+            )
+        )
     }
 
     override fun createRadialGradientShader(
@@ -133,7 +173,15 @@ internal object SkikoGraphics : PlatformGraphics {
                 colorStops = colorStops,
                 tileMode = tileMode,
             ),
-        ).asComposeShader()
+        ).asComposeShader(
+            RecordedRadialGradientShader(
+                center = center,
+                radius = radius,
+                colors = colors.toList(),
+                colorStops = colorStops?.toList(),
+                tileMode = tileMode,
+            )
+        )
     }
 
     override fun createSweepGradientShader(
@@ -146,7 +194,13 @@ internal object SkikoGraphics : PlatformGraphics {
             center.x,
             center.y,
             colors.toSkiaGradient(colorStops = colorStops),
-        ).asComposeShader()
+        ).asComposeShader(
+            RecordedSweepGradientShader(
+                center = center,
+                colors = colors.toList(),
+                colorStops = colorStops?.toList(),
+            )
+        )
     }
 
     override fun createImageShader(
@@ -156,15 +210,34 @@ internal object SkikoGraphics : PlatformGraphics {
     ): androidx.compose.ui.graphics.Shader =
         image.asSkiaBitmap()
             .makeShader(tileModeX.toSkiaTileMode(), tileModeY.toSkiaTileMode())
-            .asComposeShader()
+            .asComposeShader(
+                RecordedImageShader(
+                    image = image,
+                    tileModeX = tileModeX,
+                    tileModeY = tileModeY,
+                )
+            )
 
     override fun createCompositeShader(
         destination: androidx.compose.ui.graphics.Shader,
         source: androidx.compose.ui.graphics.Shader,
         blendMode: BlendMode,
-    ): androidx.compose.ui.graphics.Shader =
-        SkShader.makeBlend(blendMode.toSkia(), destination.skiaShader, source.skiaShader)
-            .asComposeShader()
+    ): androidx.compose.ui.graphics.Shader {
+        val shader = SkShader.makeBlend(blendMode.toSkia(), destination.skiaShader, source.skiaShader)
+        val destinationRecording = destination.platformShader.recordedShader
+        val sourceRecording = source.platformShader.recordedShader
+        return if (destinationRecording != null && sourceRecording != null) {
+            shader.asComposeShader(
+                RecordedCompositeShader(
+                    destination = destinationRecording,
+                    source = sourceRecording,
+                    blendMode = blendMode,
+                )
+            )
+        } else {
+            shader.asComposeShader()
+        }
+    }
 
     override fun transformShader(shader: Shader, matrix: Matrix): Shader =
         transformSkikoShader(shader, matrix)
@@ -203,7 +276,7 @@ internal object SkikoGraphics : PlatformGraphics {
 
     override fun createBlurFilter(radius: Float): PlatformBlurFilter =
         SkikoBlurFilter(
-            MaskFilter.makeBlur(FilterBlurMode.NORMAL, BlurEffect.convertRadiusToSigma(radius))
+            MaskFilter.makeBlur(FilterBlurMode.NORMAL, BlurEffect.convertRadiusToSigma(radius)),
         )
 
     override fun setBlurFilter(paint: Paint, blur: PlatformBlurFilter?) {
@@ -240,7 +313,11 @@ internal object SkikoGraphics : PlatformGraphics {
         intervals: FloatArray,
         phase: Float,
     ): PathEffect =
-        SkPathEffect.makeDash(intervals, phase).asComposePathEffect()
+        SkiaBackedDashPathEffect(
+            internalSkiaPathEffect = SkPathEffect.makeDash(intervals, phase),
+            intervals = intervals.copyOf(),
+            phase = phase,
+        )
 
     override fun createChainPathEffect(
         outer: PathEffect,

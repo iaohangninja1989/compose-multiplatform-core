@@ -21,15 +21,25 @@ package androidx.compose.ui.graphics
 
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.graphics.platform.PlatformShader
+import androidx.compose.ui.graphics.recording.RecordedCompositeShader
+import androidx.compose.ui.graphics.recording.RecordedImageShader
+import androidx.compose.ui.graphics.recording.RecordedLinearGradientShader
+import androidx.compose.ui.graphics.recording.RecordedRadialGradientShader
+import androidx.compose.ui.graphics.recording.RecordedShader
+import androidx.compose.ui.graphics.recording.RecordedSweepGradientShader
 import kotlin.jvm.JvmName
 import org.jetbrains.skia.Shader as SkShader
 
 internal class SkikoShader(
     val skiaShader: SkShader,
+    override val recordedShader: RecordedShader? = null,
 ) : PlatformShader
 
 /** Convert the [org.jetbrains.skia.Shader] instance into a Compose-compatible Shader */
 fun SkShader.asComposeShader(): Shader = Shader(SkikoShader(this))
+
+internal fun SkShader.asComposeShader(recordedShader: RecordedShader): Shader =
+    Shader(SkikoShader(this, recordedShader))
 
 /** Provides access to the underlying [org.jetbrains.skia.Shader] instance. */
 val Shader.skiaShader: SkShader
@@ -46,4 +56,26 @@ val Shader.skiaShader: SkShader
 internal fun transformSkikoShader(shader: Shader, matrix: Matrix): Shader =
     shader.skiaShader
         .makeWithLocalMatrix(identityMatrix33().apply { setFrom(matrix) })
-        .asComposeShader()
+        .let { transformed ->
+            val recordedShader = shader.platformShader.recordedShader?.withLocalMatrix(matrix)
+            if (recordedShader != null) {
+                transformed.asComposeShader(recordedShader)
+            } else {
+                transformed.asComposeShader()
+            }
+        }
+
+private fun RecordedShader.withLocalMatrix(matrix: Matrix): RecordedShader = when (this) {
+    is RecordedLinearGradientShader -> copy(localMatrix = localMatrix.concat(matrix))
+    is RecordedRadialGradientShader -> copy(localMatrix = localMatrix.concat(matrix))
+    is RecordedSweepGradientShader -> copy(localMatrix = localMatrix.concat(matrix))
+    is RecordedImageShader -> copy(localMatrix = localMatrix.concat(matrix))
+    is RecordedCompositeShader -> copy(localMatrix = localMatrix.concat(matrix))
+}
+
+private fun Matrix?.concat(matrix: Matrix): Matrix =
+    if (this == null) {
+        Matrix(matrix.values.copyOf())
+    } else {
+        Matrix(values.copyOf()).also { it *= matrix }
+    }

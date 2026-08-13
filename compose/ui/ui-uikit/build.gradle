@@ -140,7 +140,10 @@ private def configureObjcUtils(target, xcodeProjectDir, sdkName, destination, ar
 
             workingDir(xcodeProjectDir)
             commandLine("xcodebuild")
-            args(xcodeArchiveArgs(libraryName, buildDir, sdkName, destination, architecture))
+            args([
+                    "archive",
+                    "-project", "CMPUIKitUtils.xcodeproj",
+            ] + xcodeArchiveArgs(libraryName, buildDir, sdkName, destination, architecture).drop(1))
         }
 
         tasks[compileTaskProvider.name].dependsOn(libTask)

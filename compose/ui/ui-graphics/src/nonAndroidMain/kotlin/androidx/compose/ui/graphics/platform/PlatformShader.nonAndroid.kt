@@ -18,6 +18,7 @@ package androidx.compose.ui.graphics.platform
 
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.recording.RecordedShader
 
 /**
  * Opaque platform binding held by [Shader] so ui-graphics stays decoupled from any concrete
@@ -25,4 +26,7 @@ import androidx.compose.ui.graphics.Shader
  * to and from its native shader type.
  */
 @InternalComposeUiApi
-interface PlatformShader
+interface PlatformShader {
+    val recordedShader: RecordedShader?
+        get() = null
+}

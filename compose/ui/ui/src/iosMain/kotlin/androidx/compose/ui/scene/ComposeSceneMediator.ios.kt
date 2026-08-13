@@ -106,8 +106,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import platform.Foundation.NSLog
 import platform.CoreGraphics.CGPoint
 import platform.Foundation.NSTimeInterval
+import platform.Foundation.NSProcessInfo
 import platform.QuartzCore.CACurrentMediaTime
 import platform.QuartzCore.CATransaction
 import platform.UIKit.UIEvent
@@ -196,11 +198,17 @@ internal class ComposeSceneMediator(
     val coroutineContext: CoroutineContext,
     private val navigationEventInput: UIKitNavigationEventInput,
     interfaceOrientationState: State<InterfaceOrientation>,
+    private val useBackgroundInputView: Boolean = true,
     composeSceneFactory: (platformContext: PlatformContext) -> ComposeScene,
 ) {
     private var onPreviewKeyEvent: (KeyEvent) -> Boolean = { false }
 
     private var onKeyEvent: (KeyEvent) -> Boolean = { false }
+    private val nativeDiagnosticsEnabled =
+        NSProcessInfo.processInfo.environment["CMP_NATIVE_GRAPHICS_DIAGNOSTICS"] == "1"
+    private val nativeDiagnosticsStartSeconds = CACurrentMediaTime()
+    private var nativeMeasureCount = 0
+    private var nativeDrawCount = 0
     private var animateKeyboardOffsetChanges by mutableStateOf(false)
     private val platformScreenReader = object : PlatformScreenReader {
         override var isActive by mutableStateOf(false)
@@ -210,6 +218,15 @@ internal class ComposeSceneMediator(
     private val coroutineScope = CoroutineScope(coroutineContext)
 
     private val isActive get() = coroutineContext.isActive
+
+    private fun logNativeMediator(event: String, detail: String = "") {
+        if (!nativeDiagnosticsEnabled) {
+            return
+        }
+        val elapsedMs = (CACurrentMediaTime() - nativeDiagnosticsStartSeconds) * 1000.0
+        val suffix = if (detail.isEmpty()) "" else " $detail"
+        NSLog("[native-render-perf] mediator event=$event elapsedMs=${elapsedMs.nativeMediatorRounded2()}$suffix")
+    }
 
     private var isPrefetchVoteActive: Boolean = false // TODO CMP-10587: Move inside the PlatformPrefetchSchedulerImpl
     private val prefetchScheduler = PlatformPrefetchSchedulerImpl(
@@ -339,7 +356,12 @@ internal class ComposeSceneMediator(
             } else {
                 keyboardManager.stop()
             }
-        }
+        },
+        onLayoutSubviews = {
+            if (!useBackgroundInputView) {
+                updateLayout()
+            }
+        },
     )
 
     val overlayView: UIView get() = _overlayView
@@ -571,7 +593,7 @@ internal class ComposeSceneMediator(
 
         val pointers = touches.mapIndexed { index, touch ->
             touch as UITouch
-            val position = touch.offsetInView(_backgroundView, screenDensity.density)
+            val position = touch.offsetInView(pointerCoordinateView, screenDensity.density)
             val pointerType = when (touch.type) {
                 UITouchTypeDirect -> PointerType.Touch
                 UITouchTypeIndirect, UITouchTypeIndirectPointer -> PointerType.Mouse
@@ -634,7 +656,10 @@ internal class ComposeSceneMediator(
         parentCompositionContext: CompositionContext,
         content: @Composable () -> Unit
     ) {
-        _backgroundView.runOnceOnAppeared {
+        logNativeMediator("setContent.register", "backgroundInput=$useBackgroundInputView")
+        runOnceWhenInputViewAppears {
+            logNativeMediator("setContent.appeared")
+            val startSeconds = CACurrentMediaTime()
             scene.setContent(parentCompositionContext) {
                 ProvideComposeSceneMediatorCompositionLocals {
                     FocusAboveKeyboardIfNeeded {
@@ -642,8 +667,27 @@ internal class ComposeSceneMediator(
                     }
                 }
             }
+            logNativeMediator(
+                "setContent.sceneSet",
+                "durationMs=${((CACurrentMediaTime() - startSeconds) * 1000.0).nativeMediatorRounded2()}"
+            )
         }
     }
+
+    val shouldUseBackgroundInputView: Boolean get() = useBackgroundInputView
+
+    private fun runOnceWhenInputViewAppears(block: () -> Unit) {
+        if (useBackgroundInputView) {
+            logNativeMediator("runOnceWhenInputViewAppears.background")
+            _backgroundView.runOnceOnAppeared(block)
+        } else {
+            logNativeMediator("runOnceWhenInputViewAppears.overlay")
+            _overlayView.runOnceOnAppeared(block)
+        }
+    }
+
+    private val pointerCoordinateView: UIView
+        get() = if (useBackgroundInputView) _backgroundView else _overlayView
 
     private var isLayoutTransitionAnimating = false
     fun prepareAndGetSizeTransitionAnimation(withProgress: suspend ((Float) -> Unit) -> Unit): suspend () -> Unit {
@@ -673,12 +717,26 @@ internal class ComposeSceneMediator(
     }
 
     fun measureAndLayout() {
+        nativeMeasureCount += 1
+        logNativeMediator("measure.begin", "count=$nativeMeasureCount")
+        val startSeconds = CACurrentMediaTime()
         scene.measureAndLayout()
+        logNativeMediator(
+            "measure.end",
+            "count=$nativeMeasureCount durationMs=${((CACurrentMediaTime() - startSeconds) * 1000.0).nativeMediatorRounded2()}"
+        )
     }
 
     fun draw(canvas: Canvas) {
+        nativeDrawCount += 1
+        logNativeMediator("draw.begin", "count=$nativeDrawCount")
+        val startSeconds = CACurrentMediaTime()
         didDrawSinceDisplayLink = true
         scene.draw(canvas)
+        logNativeMediator(
+            "draw.end",
+            "count=$nativeDrawCount durationMs=${((CACurrentMediaTime() - startSeconds) * 1000.0).nativeMediatorRounded2()}"
+        )
     }
 
     fun retrieveInteropTransaction(): UIKitInteropTransaction =
@@ -1003,3 +1061,6 @@ private fun UITouch.offsetInView(view: UIView, density: Float): Offset =
     locationInView(view).useContents {
         Offset(x.toFloat() * density, y.toFloat() * density)
     }
+
+private fun Double.nativeMediatorRounded2(): String =
+    ((this * 100.0).toLong().toDouble() / 100.0).toString()

@@ -63,6 +63,7 @@ import platform.UIKit.UIScreenEdgePanGestureRecognizer
 import platform.UIKit.UIScrollTypeMaskAll
 import platform.UIKit.UIScrollView
 import platform.UIKit.UITouch
+import platform.UIKit.UIColor
 import platform.UIKit.UIView
 import platform.UIKit.endEditing
 import platform.UIKit.setAccessibilityElements
@@ -559,6 +560,7 @@ internal class OverlayInputView(
     isHigherPriorityGestureTrackingTouches: () -> Boolean,
     private var onRemoveSubview: () -> Unit,
     private var onHasWindowChanged: (Boolean) -> Unit,
+    private var onLayoutSubviews: () -> Unit = {},
 ) : CMPScrollView(CGRectZero.readValue()) {
     /**
      * Gesture recognizer responsible for processing touches
@@ -596,9 +598,27 @@ internal class OverlayInputView(
 
     var isInterceptingOutsideEvents: Boolean = false
     var onOutsidePointerEvent: (PointerEventType) -> Unit = {}
+    private var onAppeared: (() -> Unit)? = null
+
+    fun runOnceOnAppeared(block: () -> Unit) {
+        onAppeared = {
+            onAppeared = null
+            block()
+        }
+
+        runOnAppearedIfEligible()
+    }
+
+    private fun runOnAppearedIfEligible() {
+        if (window != null && !CGRectIsEmpty(bounds)) {
+            onAppeared?.invoke()
+        }
+    }
 
     init {
         multipleTouchEnabled = true
+        opaque = false
+        backgroundColor = UIColor.clearColor
 
         addGestureRecognizer(touchesGestureRecognizer)
         scrollGestureRecognizer?.let {
@@ -630,6 +650,14 @@ internal class OverlayInputView(
         super.didMoveToWindow()
 
         onHasWindowChanged(window != null)
+        runOnAppearedIfEligible()
+    }
+
+    override fun layoutSubviews() {
+        super.layoutSubviews()
+
+        onLayoutSubviews()
+        runOnAppearedIfEligible()
     }
 
     override fun canBecomeFirstResponder() = true
@@ -838,6 +866,8 @@ internal class BackgroundInputView(
 
     init {
         multipleTouchEnabled = true
+        opaque = false
+        backgroundColor = UIColor.clearColor
 
         addGestureRecognizer(touchesGestureRecognizer)
 

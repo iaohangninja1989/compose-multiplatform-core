@@ -28,9 +28,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawStyle
+import androidx.compose.ui.graphics.recording.TextDrawRecorder
 import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.graphics.toComposeRect
 import androidx.compose.ui.text.PlatformParagraph
@@ -67,6 +69,18 @@ internal class SkikoParagraph(
     internal val defaultFont
         get() = layouter.defaultFont
 
+    private val defaultFontFamilyName
+        get() = layouter.defaultFontFamilyName
+
+    private val defaultFontWeight
+        get() = layouter.defaultFontWeight
+
+    private val defaultFontStyle
+        get() = layouter.defaultFontStyle
+
+    private val defaultLetterSpacing
+        get() = layouter.defaultLetterSpacing
+
     /**
      * Paragraph isn't always immutable, it could be changed via [paint] method without
      * rerunning layout
@@ -78,6 +92,99 @@ internal class SkikoParagraph(
             field = value
             _lineMetrics = null
         }
+
+    private fun TextDrawRecorder.recordStyledTextRuns() {
+        val runs = layouter.textRuns()
+        if (runs.isEmpty()) {
+            return
+        }
+        runs.forEach { run ->
+            if (run.start >= run.end) return@forEach
+            lineMetrics.forEach { line ->
+                val lineStart = line.startIndex.coerceIn(0, text.length)
+                val lineEnd = line.endIndex.coerceIn(lineStart, text.length)
+                val start = maxOf(run.start, line.startIndex)
+                val end = minOf(run.end, line.endIndex)
+                if (start >= end) return@forEach
+                val boxes = paragraph.getRectsForRange(
+                    start,
+                    end,
+                    RectHeightMode.STRUT,
+                    RectWidthMode.TIGHT
+                )
+                if (boxes.isEmpty()) return@forEach
+                var left = Float.POSITIVE_INFINITY
+                var right = Float.NEGATIVE_INFINITY
+                boxes.forEach { box ->
+                    val rect = box.rect
+                    if (rect.right > rect.left) {
+                        left = minOf(left, rect.left)
+                        right = maxOf(right, rect.right)
+                    }
+                }
+                val width = right - left
+                val top = line.top().toFloat()
+                val height = (line.bottom() - line.top()).toFloat()
+                if (width <= 0f || height <= 0f) return@forEach
+                val lineLeft = line.left.toFloat()
+                val lineWidth = (line.right - line.left).takeIf { it > 0f }?.toFloat() ?: width
+                recordText(
+                    text = text.substring(lineStart, lineEnd),
+                    color = run.color,
+                    size = Size(width, height),
+                    fontSize = run.fontSize,
+                    baseline = line.baseline.toFloat() - top,
+                    fontFamilyName = run.fontFamilyName,
+                    fontWeight = run.fontWeight,
+                    fontStyle = run.fontStyle,
+                    letterSpacing = run.letterSpacing,
+                    paint = run.paint,
+                    left = left,
+                    top = top,
+                    drawLeft = lineLeft,
+                    drawTop = top,
+                    drawSize = Size(lineWidth, height),
+                    paintLeft = 0f,
+                    paintTop = 0f,
+                    paintSize = Size(this@SkikoParagraph.width, this@SkikoParagraph.height),
+                )
+            }
+        }
+    }
+
+    private fun TextDrawRecorder.recordParagraphTextLines(
+        paint: Paint,
+        color: Color,
+    ) {
+        val paragraphHeight = height
+        lineMetrics.forEach { line ->
+            val lineStart = line.startIndex.coerceIn(0, text.length)
+            val lineEnd = line.endIndex.coerceIn(lineStart, text.length)
+            if (lineStart >= lineEnd) return@forEach
+            val lineLeft = line.left.toFloat()
+            val lineWidth = (line.right - line.left).toFloat()
+            val top = line.top().toFloat()
+            val height = (line.bottom() - line.top()).toFloat()
+            if (lineWidth <= 0f || height <= 0f) return@forEach
+            recordText(
+                text = text.substring(lineStart, lineEnd),
+                color = color,
+                size = Size(lineWidth, height),
+                fontSize = defaultFont.size,
+                baseline = line.baseline.toFloat() - top,
+                fontFamilyName = defaultFontFamilyName,
+                fontWeight = defaultFontWeight,
+                fontStyle = defaultFontStyle,
+                letterSpacing = defaultLetterSpacing,
+                paint = paint,
+                left = lineLeft,
+                top = top,
+                paintLeft = 0f,
+                paintTop = 0f,
+                paintSize = Size(width, paragraphHeight),
+            )
+        }
+    }
 
     init {
         require(constraints.minHeight == 0 && constraints.minWidth == 0) {
@@ -549,6 +656,17 @@ internal class SkikoParagraph(
         shadow: Shadow?,
         textDecoration: TextDecoration?
     ) {
+        if (canvas is TextDrawRecorder) {
+            with(layouter) {
+                setColor(color)
+                setTextStyle(
+                    shadow = shadow,
+                    textDecoration = textDecoration
+                )
+            }
+            canvas.recordStyledTextRuns()
+            return
+        }
         paragraph = with(layouter) {
             setColor(color)
             setTextStyle(
@@ -571,6 +689,19 @@ internal class SkikoParagraph(
         drawStyle: DrawStyle?,
         blendMode: BlendMode
     ) {
+        if (canvas is TextDrawRecorder) {
+            with(layouter) {
+                setColor(color)
+                setTextStyle(
+                    shadow = shadow,
+                    textDecoration = textDecoration
+                )
+                setDrawStyle(drawStyle)
+                setBlendMode(blendMode)
+            }
+            canvas.recordStyledTextRuns()
+            return
+        }
         paragraph = with(layouter) {
             setColor(color)
             setTextStyle(
@@ -596,6 +727,16 @@ internal class SkikoParagraph(
         drawStyle: DrawStyle?,
         blendMode: BlendMode
     ) {
+        if (canvas is TextDrawRecorder) {
+            val resolvedAlpha = if (alpha.isNaN()) 1f else alpha.coerceIn(0f, 1f)
+            val paint = Paint()
+            brush.applyTo(Size(width, height), paint, resolvedAlpha)
+            canvas.recordParagraphTextLines(
+                paint = paint,
+                color = Color.Black.copy(alpha = resolvedAlpha),
+            )
+            return
+        }
         paragraph = with(layouter) {
             setBrush(
                 brush = brush,
@@ -640,6 +781,12 @@ private fun LineMetrics.trimFirstAscent(
     }
     return copy(ascent = ascent)
 }
+
+private fun LineMetrics.top(): Double =
+    baseline - ascent
+
+private fun LineMetrics.bottom(): Double =
+    baseline + descent
 
 private fun LineMetrics.trimLastDescent(
     fontMetrics: FontMetrics,

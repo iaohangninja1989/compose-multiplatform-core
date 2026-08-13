@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.recording.RecordedLayerCommand
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -95,6 +96,9 @@ interface PlatformGraphicsLayer {
 
     /** Draw the recorded content into [canvas]. */
     fun draw(canvas: Canvas)
+
+    /** Returns a native graphics replay chunk when this backend has recorded one. */
+    fun nativeRecordingLayer(): RecordedLayerCommand? = null
 
     /** Release the platform draw primitive backing this layer. */
     fun discardDisplayList()

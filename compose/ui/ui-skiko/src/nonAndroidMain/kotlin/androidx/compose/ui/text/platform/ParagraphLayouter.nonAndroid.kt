@@ -111,6 +111,10 @@ internal class ParagraphLayouter(
     }
 
     val defaultFont get() = builder.defaultFont
+    val defaultFontFamilyName get() = builder.defaultFontFamilyName
+    val defaultFontWeight get() = builder.defaultFontWeight
+    val defaultFontStyle get() = builder.defaultFontStyle
+    val defaultLetterSpacing get() = builder.defaultLetterSpacing
     val textStyle get() = builder.textStyle
 
     private fun invalidateParagraph(onlyForeground: Boolean = false) {
@@ -125,6 +129,12 @@ internal class ParagraphLayouter(
 
     internal fun emptyLineMetrics(paragraph: SkParagraph): Array<LineMetrics> =
         builder.emptyLineMetrics(paragraph)
+
+    internal fun defaultForegroundPaint() =
+        builder.getDefaultForegroundPaint()
+
+    internal fun textRuns() =
+        builder.getTextRuns()
 
     fun setParagraphStyle(
         maxLines: Int,

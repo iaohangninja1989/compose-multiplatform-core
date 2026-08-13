@@ -55,6 +55,16 @@ sealed class ComposeContainerConfiguration {
     var parallelRendering: Boolean = true
 
     /**
+     * Enables the experimental iOS native graphics backend.
+     *
+     * When enabled, the root Compose scene is drawn into a Compose graphics recording canvas and
+     * replayed by UIKit/CoreGraphics instead of creating a Skiko/Metal surface for the root view.
+     * Compose still owns layout, input, focus, text editing, scrolling, and animation state.
+     */
+    @ExperimentalComposeUiApi
+    var experimentalNativeGraphicsRendering: Boolean = false
+
+    /**
      * Determines how the end edge pan gestures will be handled.
      * In LTR layouts, the end edge is the right edge of the screen.
      * In RTL layouts, the end edge is the left edge of the screen.

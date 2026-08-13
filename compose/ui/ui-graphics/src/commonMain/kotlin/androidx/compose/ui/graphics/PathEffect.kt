@@ -17,6 +17,7 @@
 package androidx.compose.ui.graphics
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.InternalComposeUiApi
 
 /**
  * Effect applied to the geometry of a drawing primitive. For example, this can be used to draw
@@ -76,6 +77,12 @@ interface PathEffect {
             style: StampedPathEffectStyle,
         ): PathEffect = actualStampedPathEffect(shape, advance, phase, style)
     }
+}
+
+@InternalComposeUiApi
+interface DashPathEffect : PathEffect {
+    val intervals: FloatArray
+    val phase: Float
 }
 
 internal expect fun actualCornerPathEffect(radius: Float): PathEffect

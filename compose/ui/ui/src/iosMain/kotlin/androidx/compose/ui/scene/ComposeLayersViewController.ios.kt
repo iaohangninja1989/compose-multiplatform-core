@@ -18,6 +18,7 @@ package androidx.compose.ui.scene
 
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.graphics.recording.DrawRecordingCanvas
 import androidx.compose.ui.platform.PlatformWindowContext
 import androidx.compose.ui.uikit.addLayoutConstraintsToMatch
 import androidx.compose.ui.uikit.embedSubview
@@ -29,6 +30,7 @@ import androidx.compose.ui.window.ComposeContainerView
 import androidx.compose.ui.window.DisplayLinkListener
 import androidx.compose.ui.window.MetalView
 import androidx.compose.ui.window.MetalViewHolder
+import androidx.compose.ui.window.NativeGraphicsRenderer
 import kotlin.coroutines.CoroutineContext
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.readValue
@@ -52,6 +54,7 @@ import platform.UIKit.endAppearanceTransition
  */
 internal class ComposeLayersViewController(
     useSeparateRenderThreadWhenPossible: Boolean,
+    useNativeGraphicsRendering: Boolean,
     private val coroutineContext: CoroutineContext,
     private val hostingComposeView: ComposeContainerView
 ): UIViewController(nibName = null, bundle = null) {
@@ -59,20 +62,38 @@ internal class ComposeLayersViewController(
 
     private var hasViewAppeared = false
 
-    val metalView: MetalViewHolder = MetalView(
-        retrieveInteropTransaction = ::retrieveAndMergeInteropTransactions,
-        useSeparateRenderThreadWhenPossible = useSeparateRenderThreadWhenPossible,
-        draw = ::draw
-    ).apply {
-        canBeOpaque = false
-    }
+    private val metalView: MetalViewHolder? =
+        if (useNativeGraphicsRendering) {
+            null
+        } else {
+            MetalView(
+                retrieveInteropTransaction = ::retrieveAndMergeInteropTransactions,
+                useSeparateRenderThreadWhenPossible = useSeparateRenderThreadWhenPossible,
+                draw = ::draw
+            ).apply {
+                canBeOpaque = false
+            }
+        }
 
     private val composeContainerView = ComposeContainerView(
         useOpaqueConfiguration = false,
         transparentForTouches = true
-    ).apply {
-        updateMetalView(
+    )
+
+    private val nativeGraphicsRenderer: NativeGraphicsRenderer? =
+        if (useNativeGraphicsRendering) {
+            NativeGraphicsRenderer(
+                contentScale = { composeContainerView.contentScaleFactor },
+                drawComposeScene = ::draw
+            )
+        } else {
+            null
+        }
+
+    init {
+        composeContainerView.updateMetalView(
             metalView = metalView,
+            nativeGraphicsRenderer = nativeGraphicsRenderer,
             onWillMoveToWindow = { beginAppearanceTransition(it != null, animated = false) },
             onDidMoveToWindow = { endAppearanceTransition() },
             onLayoutSubviews = ::measureAndLayoutLayers,
@@ -223,7 +244,7 @@ internal class ComposeLayersViewController(
         }
 
         hide()
-        composeContainerView.updateMetalView(metalView = null)
+        composeContainerView.updateMetalView(metalView = null, nativeGraphicsRenderer = null)
         composeContainerView.removeFromSuperview()
         containerWindow = null
         windowContext.dispose()
@@ -232,7 +253,9 @@ internal class ComposeLayersViewController(
     fun attach(layer: UIKitComposeSceneLayer) {
         val isFirstLayer = layers.isEmpty()
         layers.add(layer)
-        composeContainerView.insertSubview(layer.interactionView, belowSubview = metalView.view)
+        metalView?.view?.let { metalView ->
+            composeContainerView.insertSubview(layer.interactionView, belowSubview = metalView)
+        } ?: composeContainerView.addSubview(layer.interactionView)
         layer.interactionView.addLayoutConstraintsToMatch(composeContainerView)
         composeContainerView.embedSubview(layer.overlayView)
 
@@ -326,6 +349,18 @@ internal class ComposeLayersViewController(
             layersCache.withCopy { layers ->
                 layers.fastForEach {
                     it.draw(composeCanvas)
+                }
+            }
+        }
+    }
+
+    private fun draw(canvas: DrawRecordingCanvas) {
+        layoutInvalidationHandler.postponeLayoutInvalidationCalls {
+            // Some layers may be removed during rendering, because recomposition will happen in the
+            // process, so we need to make a temporary copy of the list
+            layersCache.withCopy { layers ->
+                layers.fastForEach {
+                    it.draw(canvas)
                 }
             }
         }

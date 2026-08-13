@@ -39,3 +39,20 @@ internal actual fun ActualImageBitmap(
 @OptIn(InternalComposeUiApi::class)
 internal actual fun createImageBitmap(bytes: ByteArray): ImageBitmap =
     PlatformGraphicsRegistry.requireCurrent().decodeImageBitmap(bytes)
+
+@InternalComposeUiApi
+fun ImageBitmap.readPlatformImageBytes(
+    targetConfig: ImageBitmapConfig,
+    startX: Int = 0,
+    startY: Int = 0,
+    width: Int = this.width,
+    height: Int = this.height,
+): ByteArray? =
+    PlatformGraphicsRegistry.requireCurrent().readImageBytes(
+        image = this,
+        targetConfig = targetConfig,
+        startX = startX,
+        startY = startY,
+        width = width,
+        height = height,
+    )

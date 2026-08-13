@@ -23,8 +23,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.SkiaBackedCanvas
 import androidx.compose.ui.graphics.asComposeCanvas
@@ -34,6 +36,16 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.draw
 import androidx.compose.ui.graphics.materializeSkiaPath
 import androidx.compose.ui.graphics.platform.PlatformGraphicsLayer
+import androidx.compose.ui.graphics.recording.DrawRecordingCanvas
+import androidx.compose.ui.graphics.recording.NativeGraphicsRecording
+import androidx.compose.ui.graphics.recording.RecordedClipPathCommand
+import androidx.compose.ui.graphics.recording.RecordedDrawCommand
+import androidx.compose.ui.graphics.recording.RecordedLayerClip
+import androidx.compose.ui.graphics.recording.RecordedLayerCommand
+import androidx.compose.ui.graphics.recording.RecordedLayerPathClip
+import androidx.compose.ui.graphics.recording.RecordedLayerRectClip
+import androidx.compose.ui.graphics.recording.RecordedLayerRoundRectClip
+import androidx.compose.ui.graphics.recording.RecordedPathFillType
 import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.graphics.skiaImageFilter
 import androidx.compose.ui.graphics.toArgb
@@ -48,12 +60,13 @@ import org.jetbrains.skia.Path as SkPath
 import org.jetbrains.skia.Point
 import org.jetbrains.skia.Rect as SkRect
 import org.jetbrains.skiko.node.RenderNode
+import org.jetbrains.skiko.node.RenderNodeContext
 
 @OptIn(InternalComposeUiApi::class)
 internal class SkikoGraphicsLayer(
-    renderNode: RenderNode,
+    private val renderNodeContext: RenderNodeContext,
 ) : PlatformGraphicsLayer {
-    private var renderNode: RenderNode? = renderNode
+    private var renderNode: RenderNode? = null
     private val pictureDrawScope = CanvasDrawScope()
 
     private var topLeft: IntOffset = IntOffset.Zero
@@ -67,6 +80,10 @@ internal class SkikoGraphicsLayer(
 
     private var cachedOutline: Outline? = null
     private var cachedClip: Boolean = false
+    private val nativeCommands = mutableListOf<RecordedDrawCommand>()
+    private val nativeRecordingCanvas = DrawRecordingCanvas()
+    private val nativeClipRecordingCanvas = DrawRecordingCanvas()
+    private var cachedNativeLayerCommand: RecordedLayerCommand? = null
 
     override var compositingStrategy: CompositingStrategy = CompositingStrategy.Auto
         set(value) {
@@ -77,12 +94,14 @@ internal class SkikoGraphicsLayer(
     override var pivotOffset: Offset = Offset.Unspecified
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             updateRenderNodePivot()
         }
 
     override var alpha: Float = 1f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.alpha = value
             updateLayerProperties()
         }
@@ -90,42 +109,49 @@ internal class SkikoGraphicsLayer(
     override var scaleX: Float = 1f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.scaleX = value
         }
 
     override var scaleY: Float = 1f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.scaleY = value
         }
 
     override var translationX: Float = 0f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.translationX = value
         }
 
     override var translationY: Float = 0f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.translationY = value
         }
 
     override var shadowElevation: Float = 0f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.shadowElevation = value
         }
 
     override var ambientShadowColor: Color = Color.Black
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.ambientShadowColor = value.toArgb()
         }
 
     override var spotShadowColor: Color = Color.Black
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.spotShadowColor = value.toArgb()
         }
 
@@ -156,6 +182,7 @@ internal class SkikoGraphicsLayer(
     override var rotationZ: Float = 0f
         set(value) {
             field = value
+            invalidateNativeLayerCommand()
             renderNode?.rotationZ = value
         }
 
@@ -174,6 +201,7 @@ internal class SkikoGraphicsLayer(
     override fun setBounds(topLeft: IntOffset, size: IntSize) {
         this.topLeft = topLeft
         this.size = size
+        invalidateNativeLayerCommand()
         updateRenderNodeBounds()
         updateRenderNodePivot()
     }
@@ -181,6 +209,7 @@ internal class SkikoGraphicsLayer(
     override fun setOutline(outline: Outline?, clip: Boolean) {
         cachedOutline = outline
         cachedClip = clip
+        invalidateNativeLayerCommand()
         applyOutline()
     }
 
@@ -242,37 +271,101 @@ internal class SkikoGraphicsLayer(
         layer: GraphicsLayer,
         block: DrawScope.() -> Unit,
     ) {
-        val renderNode = renderNode ?: return
-        val recordingCanvas = renderNode.beginRecording()
-        try {
-            val composeCanvas = recordingCanvas.asComposeCanvas() as SkiaBackedCanvas
+        if (NativeGraphicsRecording.enabled) {
+            val recordingCanvas = nativeRecordingCanvas
+            recordingCanvas.reset()
             if (outsetLeft > 0 || outsetTop > 0) {
-                composeCanvas.save()
-                composeCanvas.translate(outsetLeft.toFloat(), outsetTop.toFloat())
+                recordingCanvas.save()
+                recordingCanvas.translate(outsetLeft.toFloat(), outsetTop.toFloat())
             }
             pictureDrawScope.draw(
                 density = density,
                 layoutDirection = layoutDirection,
-                canvas = composeCanvas,
+                canvas = recordingCanvas,
                 size = layer.size.toSize(),
                 graphicsLayer = layer,
                 block = block,
             )
             if (outsetLeft > 0 || outsetTop > 0) {
-                composeCanvas.restore()
+                recordingCanvas.restore()
             }
-        } finally {
-            renderNode.endRecording()
+            recordingCanvas.copyCommandsTo(nativeCommands)
+            invalidateNativeLayerCommand()
+        } else {
+            val renderNode = getOrCreateRenderNode()
+            val recordingCanvas = renderNode.beginRecording()
+            try {
+                val composeCanvas = recordingCanvas.asComposeCanvas() as SkiaBackedCanvas
+                if (outsetLeft > 0 || outsetTop > 0) {
+                    composeCanvas.save()
+                    composeCanvas.translate(outsetLeft.toFloat(), outsetTop.toFloat())
+                }
+                pictureDrawScope.draw(
+                    density = density,
+                    layoutDirection = layoutDirection,
+                    canvas = composeCanvas,
+                    size = layer.size.toSize(),
+                    graphicsLayer = layer,
+                    block = block,
+                )
+                if (outsetLeft > 0 || outsetTop > 0) {
+                    composeCanvas.restore()
+                }
+            } finally {
+                renderNode.endRecording()
+            }
         }
     }
 
     override fun draw(canvas: Canvas) {
-        renderNode?.drawInto(canvas.skiaCanvas)
+        if (canvas is DrawRecordingCanvas) {
+            nativeRecordingLayer()?.let(canvas::recordLayer)
+        } else {
+            renderNode?.drawInto(canvas.skiaCanvas)
+        }
+    }
+
+    override fun nativeRecordingLayer(): RecordedLayerCommand? {
+        val commands = nativeCommands
+        if (commands.isEmpty()) {
+            return null
+        }
+        cachedNativeLayerCommand?.let { return it }
+        val pivot =
+            if (pivotOffset.isUnspecified) {
+                Offset(size.width / 2f, size.height / 2f)
+            } else {
+                pivotOffset
+            }
+        return RecordedLayerCommand(
+            commands = commands,
+            left = topLeft.x.toFloat() - outsetLeft,
+            top = topLeft.y.toFloat() - outsetTop,
+            width = (size.width + outsetLeft + outsetRight).toFloat(),
+            height = (size.height + outsetTop + outsetBottom).toFloat(),
+            pivotX = pivot.x + outsetLeft,
+            pivotY = pivot.y + outsetTop,
+            alpha = alpha,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            translationX = translationX,
+            translationY = translationY,
+            rotationZ = rotationZ,
+            clip = nativeLayerClip(),
+            shadowElevation = shadowElevation,
+            ambientShadowColor = ambientShadowColor,
+            spotShadowColor = spotShadowColor,
+            shadowClip = nativeLayerShadowClip(),
+        ).also {
+            cachedNativeLayerCommand = it
+        }
     }
 
     override fun discardDisplayList() {
         renderNode?.close()
         renderNode = null
+        nativeCommands.clear()
+        cachedNativeLayerCommand = null
     }
 
     override fun setOutsets(left: Int, top: Int, right: Int, bottom: Int) {
@@ -284,6 +377,7 @@ internal class SkikoGraphicsLayer(
             outsetTop = top
             outsetRight = right
             outsetBottom = bottom
+            invalidateNativeLayerCommand()
             updateRenderNodeBounds()
             updateRenderNodePivot()
             // Re-apply the clip so its outset shift matches the new outsets even when the outline
@@ -334,7 +428,91 @@ internal class SkikoGraphicsLayer(
         renderNode?.layerPaint = paint
     }
 
+    private fun getOrCreateRenderNode(): RenderNode {
+        renderNode?.let { return it }
+        return RenderNode(renderNodeContext).also { node ->
+            renderNode = node
+            node.alpha = alpha
+            node.scaleX = scaleX
+            node.scaleY = scaleY
+            node.translationX = translationX
+            node.translationY = translationY
+            node.shadowElevation = shadowElevation
+            node.ambientShadowColor = ambientShadowColor.toArgb()
+            node.spotShadowColor = spotShadowColor.toArgb()
+            node.rotationX = rotationX
+            node.rotationY = rotationY
+            node.rotationZ = rotationZ
+            node.cameraDistance = cameraDistance
+            updateRenderNodeBounds()
+            updateRenderNodePivot()
+            applyOutline()
+            updateLayerProperties()
+        }
+    }
+
     private fun hasOutsets() = outsetLeft > 0 || outsetTop > 0 || outsetRight > 0 || outsetBottom > 0
+
+    private fun invalidateNativeLayerCommand() {
+        cachedNativeLayerCommand = null
+    }
+
+    private fun nativeLayerClip(): RecordedLayerClip? {
+        return nativeLayerOutlineClip(requireClip = true)
+    }
+
+    private fun nativeLayerShadowClip(): RecordedLayerClip? {
+        if (shadowElevation <= 0f) return null
+        return nativeLayerOutlineClip(requireClip = false)
+    }
+
+    private fun nativeLayerOutlineClip(requireClip: Boolean): RecordedLayerClip? {
+        if (requireClip && !cachedClip) return null
+        val dx = outsetLeft.toFloat()
+        val dy = outsetTop.toFloat()
+        return when (val outline = cachedOutline) {
+            null -> null
+            is Outline.Rectangle -> RecordedLayerRectClip(
+                left = outline.rect.left + dx,
+                top = outline.rect.top + dy,
+                right = outline.rect.right + dx,
+                bottom = outline.rect.bottom + dy,
+            )
+            is Outline.Rounded -> RecordedLayerRoundRectClip(
+                left = outline.roundRect.left + dx,
+                top = outline.roundRect.top + dy,
+                right = outline.roundRect.right + dx,
+                bottom = outline.roundRect.bottom + dy,
+                radiusX = maxOf(
+                    outline.roundRect.topLeftCornerRadius.x,
+                    outline.roundRect.topRightCornerRadius.x,
+                    outline.roundRect.bottomRightCornerRadius.x,
+                    outline.roundRect.bottomLeftCornerRadius.x,
+                ),
+                radiusY = maxOf(
+                    outline.roundRect.topLeftCornerRadius.y,
+                    outline.roundRect.topRightCornerRadius.y,
+                    outline.roundRect.bottomRightCornerRadius.y,
+                    outline.roundRect.bottomLeftCornerRadius.y,
+                ),
+            )
+            is Outline.Generic -> RecordedLayerPathClip(
+                segments = nativeClipRecordingCanvas.also { canvas ->
+                    canvas.reset()
+                    canvas.clipPath(
+                        path = if (hasOutsets()) Path().apply { addPath(outline.path, outsetOffset()) } else outline.path,
+                        clipOp = ClipOp.Intersect,
+                    )
+                }.commands.firstNotNullOfOrNull { command ->
+                    command as? RecordedClipPathCommand
+                }?.segments ?: emptyList(),
+                fillType = when (outline.path.fillType) {
+                    PathFillType.EvenOdd -> RecordedPathFillType.EvenOdd
+                    else -> RecordedPathFillType.NonZero
+                },
+            )
+        }
+    }
 
     private fun requiresLayer(): Boolean {
         val alphaNeedsLayer = alpha < 1f && compositingStrategy != CompositingStrategy.ModulateAlpha

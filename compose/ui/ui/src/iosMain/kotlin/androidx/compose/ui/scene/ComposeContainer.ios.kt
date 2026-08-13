@@ -22,6 +22,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.LocalSystemTheme
+import androidx.compose.ui.graphics.recording.DrawRecordingCanvas
 import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.navigationevent.UIKitNavigationEventInput
 import androidx.compose.ui.platform.DefaultArchitectureComponentsOwner
@@ -48,6 +49,7 @@ import androidx.compose.ui.window.ComposeContainerLifecycleDelegate
 import androidx.compose.ui.window.ComposeContainerView
 import androidx.compose.ui.window.FocusedViewsList
 import androidx.compose.ui.window.MetalView
+import androidx.compose.ui.window.NativeGraphicsRenderer
 import androidx.compose.ui.window.SceneActiveStateListener
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelStore
@@ -69,9 +71,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import org.jetbrains.skiko.SystemTheme
+import platform.Foundation.NSLog
 import platform.Foundation.NSKeyValueObservingOptionNew
+import platform.Foundation.NSProcessInfo
 import platform.Foundation.addObserver
 import platform.Foundation.removeObserver
+import platform.QuartzCore.CACurrentMediaTime
 import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
 import platform.UIKit.UIApplication
 import platform.UIKit.UIResponder
@@ -153,9 +158,21 @@ internal class ComposeContainer(
     private val systemThemeState: MutableState<SystemTheme> = mutableStateOf(SystemTheme.UNKNOWN)
 
     private val focusedViewsList = FocusedViewsList()
+    private val nativeDiagnosticsEnabled =
+        NSProcessInfo.processInfo.environment["CMP_NATIVE_GRAPHICS_DIAGNOSTICS"] == "1"
+    private val nativeDiagnosticsStartSeconds = CACurrentMediaTime()
 
     val currentLifecycleState: Lifecycle.State get() =
         architectureComponentsOwner.lifecycle.currentState
+
+    private fun logNativeScene(event: String, detail: String = "") {
+        if (!nativeDiagnosticsEnabled) {
+            return
+        }
+        val elapsedMs = (CACurrentMediaTime() - nativeDiagnosticsStartSeconds) * 1000.0
+        val suffix = if (detail.isEmpty()) "" else " $detail"
+        NSLog("[native-render-perf] scene event=$event elapsedMs=${elapsedMs.nativeSceneRounded2()}$suffix")
+    }
 
     init {
         if (configuration.enforceStrictPlistSanityCheck) {
@@ -240,33 +257,57 @@ internal class ComposeContainer(
     }
 
     fun initializeComposeScene() {
+        logNativeScene("initialize.begin", "native=${configuration.experimentalNativeGraphicsRendering}")
         sceneJob = Job()
         val frameChoreographer = frameChoreographer ?: error("No window scene found")
         val containerCoroutineContext = frameChoreographer.coroutineContext + motionDurationScale + sceneJob
+        logNativeScene("initialize.context")
 
         val layoutInvalidationHandler = LayoutInvalidationHandler(containerCoroutineContext) {
+            logNativeScene("invalidateLayout.apply")
             view.setNeedsLayout()
             view.invalidateIntrinsicContentSize()
         }
         this.layoutInvalidationHandler = layoutInvalidationHandler
+        logNativeScene("initialize.layoutHandler")
 
-        val metalView = MetalView(
-            retrieveInteropTransaction = {
-                mediator?.retrieveInteropTransaction() ?: object : UIKitInteropTransaction {
-                    override val actions = emptyList<UIKitInteropAction>()
-                    override val isInteropActive = false
+        val metalView = if (configuration.experimentalNativeGraphicsRendering) {
+            null
+        } else {
+            MetalView(
+                retrieveInteropTransaction = {
+                    mediator?.retrieveInteropTransaction() ?: object : UIKitInteropTransaction {
+                        override val actions = emptyList<UIKitInteropAction>()
+                        override val isInteropActive = false
+                    }
+                },
+                useSeparateRenderThreadWhenPossible = configuration.parallelRendering,
+                draw = { canvas ->
+                    layoutInvalidationHandler.postponeLayoutInvalidationCalls {
+                        mediator?.draw(canvas.asComposeCanvas())
+                    }
                 }
-            },
-            useSeparateRenderThreadWhenPossible = configuration.parallelRendering,
-            draw = { canvas ->
-                layoutInvalidationHandler.postponeLayoutInvalidationCalls {
-                    mediator?.draw(canvas.asComposeCanvas())
-                }
+            ).also {
+                it.canBeOpaque = configuration.opaque
             }
-        )
-        metalView.canBeOpaque = configuration.opaque
+        }
+        val nativeGraphicsRenderer = if (configuration.experimentalNativeGraphicsRendering) {
+            NativeGraphicsRenderer(
+                contentScale = { view.contentScaleFactor },
+            ) { canvas: DrawRecordingCanvas ->
+                logNativeScene("nativeRecord.begin")
+                layoutInvalidationHandler.postponeLayoutInvalidationCalls {
+                    mediator?.draw(canvas)
+                }
+                logNativeScene("nativeRecord.end")
+            }
+        } else {
+            null
+        }
+        logNativeScene("initialize.renderer", "nativeRenderer=${nativeGraphicsRenderer != null}")
         val holder = ComposeLayersHolder(
             useSeparateRenderThreadWhenPossible = configuration.parallelRendering,
+            useNativeGraphicsRendering = configuration.experimentalNativeGraphicsRendering,
             coroutineContext = containerCoroutineContext,
             view = view
         ).also {
@@ -279,6 +320,7 @@ internal class ComposeContainer(
         )
         architectureComponentsOwner.enableSavedStateHandles()
         lifecycleDelegate.onLifecycleStateUpdated = architectureComponentsOwner::setLifecycleState
+        logNativeScene("initialize.owner")
 
         mediator = ComposeSceneMediator(
             frameChoreographer = frameChoreographer,
@@ -300,28 +342,41 @@ internal class ComposeContainer(
                         containerCoroutineContext = containerCoroutineContext
                     ),
                     invalidateLayout = {
+                        logNativeScene("scene.invalidateLayout")
                         layoutInvalidationHandler.invalidateLayoutIfNeeded()
                     },
                     invalidateDraw = {
+                        logNativeScene("scene.invalidateDraw")
                         view.setNeedsDisplay()
                     },
                 )
             },
             navigationEventInput = navigationEventInput,
             interfaceOrientationState = interfaceOrientationState,
+            useBackgroundInputView = !configuration.experimentalNativeGraphicsRendering,
         ).also { mediator ->
-            view.embedSubview(mediator.backgroundView)
+            logNativeScene("mediator.created", "backgroundInput=${mediator.shouldUseBackgroundInputView}")
+            if (mediator.shouldUseBackgroundInputView) {
+                view.embedSubview(mediator.backgroundView)
+                logNativeScene("backgroundInput.embedded")
+            }
+            logNativeScene("updateMetalView.begin")
             view.updateMetalView(
                 metalView = metalView,
+                nativeGraphicsRenderer = nativeGraphicsRenderer,
                 onDidMoveToWindow = ::onDidMoveToWindow,
                 onLayoutSubviews = ::onLayoutSubviews,
                 onTraitCollectionDidChange = ::onTraitCollectionDidChange,
             )
+            logNativeScene("updateMetalView.end")
             view.embedSubview(mediator.overlayView)
+            logNativeScene("overlay.embedded")
 
+            logNativeScene("setContent.request")
             mediator.setContent(parentCompositionContext = view.findParentCompositionContext()) {
                 ProvideContainerCompositionLocals(content)
             }
+            logNativeScene("setContent.returned")
         }
 
         activeStateListener = SceneActiveStateListener(
@@ -338,6 +393,7 @@ internal class ComposeContainer(
         lifecycleDelegate.windowScene = windowScene
         navigationEventInput.onDidMoveToWindow(view.window, view)
         onFocusConditionsChanged()
+        logNativeScene("initialize.end")
     }
 
     fun disposeComposeScene() {
@@ -476,6 +532,7 @@ private fun getApplicationLayoutDirection() =
 
 private class ComposeLayersHolder(
     private val useSeparateRenderThreadWhenPossible: Boolean,
+    private val useNativeGraphicsRendering: Boolean,
     private val coroutineContext: CoroutineContext,
     private val view: ComposeContainerView
 ) {
@@ -486,6 +543,7 @@ private class ComposeLayersHolder(
         return layersViewController ?: run {
             val layers = ComposeLayersViewController(
                 useSeparateRenderThreadWhenPossible = useSeparateRenderThreadWhenPossible,
+                useNativeGraphicsRendering = useNativeGraphicsRendering,
                 coroutineContext = coroutineContext,
                 hostingComposeView = view
             )
@@ -618,3 +676,6 @@ internal fun UIResponder.findParentCompositionContext(): CompositionContext {
     return nextResponder?.findParentCompositionContext()
         ?: error("Unable to find parent composition context")
 }
+
+private fun Double.nativeSceneRounded2(): String =
+    ((this * 100.0).toLong().toDouble() / 100.0).toString()

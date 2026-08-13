@@ -35,6 +35,7 @@ FOUNDATION_EXPORT const unsigned char CMPUIKitObjcUtilsVersionString[];
 #import "CMPLayoutRegion.h"
 #import "CMPMetalDrawablesHandler.h"
 #import "CMPMetalLayer.h"
+#import "CMPNativeGraphicsText.h"
 #import "CMPOSLogger.h"
 #import "CMPPanGestureRecognizer.h"
 #import "CMPScreenEdgePanGestureRecognizer.h"

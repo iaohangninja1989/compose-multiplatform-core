@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.random.Random
 import kotlin.math.roundToInt
 
 @Composable
@@ -447,9 +448,10 @@ private fun generateLinearMeshState(rows: Int, columns: Int): MeshData {
             Offset(x, y)
         }
 
+    val random = Random(seed = rows * 1_000 + columns)
     val colors =
         SnapshotStateList((rows + 1) * (columns + 1)) {
-            Color(red = (0..255).random(), green = (0..255).random(), blue = (0..255).random())
+            Color(red = random.nextInt(256), green = random.nextInt(256), blue = random.nextInt(256))
         }
 
     val leftBezierOffsets = SnapshotStateList((rows + 1) * (columns + 1)) { Offset.Unspecified }

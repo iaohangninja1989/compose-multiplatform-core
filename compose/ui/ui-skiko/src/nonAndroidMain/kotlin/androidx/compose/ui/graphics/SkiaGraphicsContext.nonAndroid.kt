@@ -60,7 +60,6 @@ class SkiaGraphicsContext(
     }
 
     override fun createPlatformGraphicsLayer(): PlatformGraphicsLayer {
-        val renderNode = RenderNode(renderNodeContext)
-        return SkikoGraphicsLayer(renderNode)
+        return SkikoGraphicsLayer(renderNodeContext)
     }
 }
